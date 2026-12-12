@@ -1,0 +1,20 @@
+<?xml version="1.0"?>
+<package format="2">
+  <name>robotinfo_msgs</name>
+  <version>0.1.0</version>
+  <description>Custom message (GameUserMsg) and services (GetUserScore, SetGameDifficulty) for the ROS game</description>
+
+  <maintainer email="tgammoh@todo.todo">tgammoh</maintainer>
+  <license>MIT</license>
+
+  <buildtool_depend>catkin</buildtool_depend>
+
+  <build_depend>message_generation</build_depend>
+  <build_depend>std_msgs</build_depend>
+  <build_export_depend>std_msgs</build_export_depend>
+  <exec_depend>message_runtime</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+
+  <export>
+  </export>
+</package>

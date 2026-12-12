@@ -1,0 +1,36 @@
+<?xml version="1.0"?>
+<!--
+  robot_info.launch - starts the complete ROS1 game (Final Assignment, Part II)
+
+  Usage:
+    roslaunch robot_info robot_info.launch
+    roslaunch robot_info robot_info.launch player_color:=3
+
+  info_user_node (asks for the player data) and control_node (reads the arrow
+  keys) need a real terminal, so each one opens in its own xterm window.
+  Closing the game window (game_node) stops the whole launch.
+-->
+<launch>
+  <!-- 1 = red, 2 = purple, 3 = blue -->
+  <arg name="player_color" default="2"/>
+  <!-- Program used to open the interactive nodes in their own window.
+       The windows get a title and are placed to the right of the game window
+       (800x600) so they are not hidden behind it. -->
+  <arg name="terminal" default="xterm -fa Monospace -fs 11"/>
+
+  <!-- Main game: phases, services /user_score and /difficulty, parameters -->
+  <node pkg="robot_info" type="game_node.py" name="game_node" output="screen" required="true">
+    <param name="change_player_color" type="int" value="$(arg player_color)"/>
+  </node>
+
+  <!-- Shows the final result and calls the /user_score service -->
+  <node pkg="robot_info" type="result_game_node.py" name="result_game_node" output="screen"/>
+
+  <!-- Asks for name, username, age and difficulty (own terminal window) -->
+  <node pkg="robot_info" type="info_user_node.py" name="info_user_node" output="screen"
+        launch-prefix="$(arg terminal) -T info_user_node -geometry 80x16+830+0 -e"/>
+
+  <!-- Reads the keyboard and publishes on /keyboard_control (own terminal window) -->
+  <node pkg="robot_info" type="control_node.py" name="control_node" output="screen"
+        launch-prefix="$(arg terminal) -T control_node -geometry 80x20+830+340 -e"/>
+</launch>

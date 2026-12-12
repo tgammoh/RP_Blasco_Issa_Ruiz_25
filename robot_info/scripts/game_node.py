@@ -1,15 +1,25 @@
 #!/usr/bin/env python3
 """
 =============================================================================
-GAME_NODE  -  ROBOT PROGRAMMING FINAL ASSIGNMENT, PART I (ROS1)
+GAME_NODE  -  ROBOT PROGRAMMING FINAL ASSIGNMENT, PARTS I + II (ROS1)
 Game: The Midnight Gospel - Clancy vs Prince Jam Roll
 -----------------------------------------------------------------------------
 Main node of the game. It does NOT read the keyboard itself:
-  - Subscribes to /user_information  (game_msgs/GameUserMsg) -> player data
+  - Subscribes to /user_information  (robotinfo_msgs/GameUserMsg) -> player data
   - Subscribes to /keyboard_control  (std_msgs/String)       -> UP/DOWN/LEFT/
                                                                 RIGHT/SHOOT/
                                                                 START/RESTART/QUIT
   - Publishes  /result_information   (std_msgs/Int64)        -> final score
+
+Services offered (Part II):
+  - /user_score  (robotinfo_msgs/GetUserScore)      -> % of the target score
+  - /difficulty  (robotinfo_msgs/SetGameDifficulty) -> easy / medium / hard
+                                                       (only in phase1)
+
+Parameters (Part II, private to this node -> /game_node/<name>):
+  - ~user_name            (string) name of the current player
+  - ~change_player_color  (int)    1 = red, 2 = purple, 3 = blue
+  - ~screen_param         (string) current phase: phase1 / phase2 / phase3
 
 Phases (separate methods of the GameNode class):
   1. Welcome : waits for the player info and greets the player by name
@@ -22,13 +32,16 @@ import math
 import random
 import io
 import struct
+import threading
 import wave
 import queue
 
 import pygame
 import rospy
 from std_msgs.msg import Int64, String
-from game_msgs.msg import GameUserMsg
+from robotinfo_msgs.msg import GameUserMsg
+from robotinfo_msgs.srv import (GetUserScore, GetUserScoreResponse,
+                                SetGameDifficulty, SetGameDifficultyResponse)
 
 # ---------------------------------------------------------------------------
 # 11. SCREEN SIZE (CONSISTENT SCREEN SIZE: 800 x 600)
@@ -45,6 +58,30 @@ CLANCY_PURPLE       = (175, 80, 245)    # Clancy's lilac-purple skin
 CLANCY_HAT_PURPLE   = (115, 35, 180)    # Floppy wizard hat
 CLANCY_HAT_BAND     = (255, 110, 220)   # Magenta hat band
 CLANCY_GLOW         = (225, 140, 255)   # Psychedelic highlight
+
+# Part II - colour schemes selectable with the ~change_player_color parameter
+PLAYER_COLOR_SCHEMES = {
+    1: {"name": "RED",
+        "skin": (245, 75, 75), "robe": (190, 35, 45), "hat": (150, 20, 30),
+        "hat_outline": (255, 110, 110), "band": (255, 200, 90), "glow": (255, 150, 140),
+        "mouth": (110, 15, 25)},
+    2: {"name": "PURPLE",
+        "skin": CLANCY_PURPLE, "robe": (135, 50, 200), "hat": CLANCY_HAT_PURPLE,
+        "hat_outline": (190, 80, 255), "band": CLANCY_HAT_BAND, "glow": CLANCY_GLOW,
+        "mouth": (90, 20, 130)},
+    3: {"name": "BLUE",
+        "skin": (80, 150, 255), "robe": (40, 90, 205), "hat": (25, 60, 160),
+        "hat_outline": (110, 180, 255), "band": (0, 230, 255), "glow": (150, 200, 255),
+        "mouth": (15, 35, 110)},
+}
+DEFAULT_PLAYER_COLOR = 2   # purple, the original Clancy colour
+
+# Part II - base speed multiplier for each difficulty (/difficulty service)
+DIFFICULTY_LEVELS = {"easy": 0.7, "medium": 1.0, "hard": 1.4}
+DEFAULT_DIFFICULTY = "medium"
+
+# Part II - score that counts as 100 % in the /user_score service
+TARGET_SCORE = 2000
 
 # Heart Arrow Colors (Ep. 4 Love Barbarian / Trudy & Clancy)
 ARROW_HEART_RED     = (255, 45, 115)    # Vibrant ruby-pink heart tip
@@ -254,9 +291,11 @@ class Player:
     - Armed with magical Heart Arrows from Episode 4 (Requirement 3).
     - Controlled by the commands received on /keyboard_control.
     """
-    def __init__(self, x, y):
+    def __init__(self, x, y, colors=None):
         self.x = x
         self.y = y
+        # Colour scheme (Part II: chosen with the ~change_player_color parameter)
+        self.colors = colors if colors else PLAYER_COLOR_SCHEMES[DEFAULT_PLAYER_COLOR]
         self.speed = 6.0
         self.lives = 3
         self.invincible_timer = 0
@@ -284,7 +323,7 @@ class Player:
         # Cosmic magic aura sparks & heart dust
         self.float_timer += 1
         if self.float_timer % 2 == 0:
-            colors = [CLANCY_GLOW, COLOR_PINK, COLOR_CYAN, ARROW_HEART_GLOW]
+            colors = [self.colors["glow"], COLOR_PINK, COLOR_CYAN, ARROW_HEART_GLOW]
             particles.append(Particle(
                 x=self.x + (random.random() - 0.5) * 14,
                 y=self.y + 24,
@@ -315,8 +354,9 @@ class Player:
 
         cx, cy = int(self.x), int(self.y)
         hover_y = cy + int(math.sin(self.float_timer * 0.1) * 3)
+        c = self.colors
 
-        # Purple Robe
+        # Robe
         robe = [
             (cx - 14, hover_y + 8),
             (cx + 14, hover_y + 8),
@@ -324,16 +364,16 @@ class Player:
             (cx, hover_y + 20),
             (cx - 16, hover_y + 24)
         ]
-        pygame.draw.polygon(surface, (135, 50, 200), robe)
-        pygame.draw.polygon(surface, CLANCY_PURPLE, robe, width=2)
+        pygame.draw.polygon(surface, c["robe"], robe)
+        pygame.draw.polygon(surface, c["skin"], robe, width=2)
 
-        # Purple Head
-        pygame.draw.circle(surface, CLANCY_PURPLE, (cx, hover_y), 14)
+        # Head
+        pygame.draw.circle(surface, c["skin"], (cx, hover_y), 14)
 
-        # Floppy Purple Wizard Hat
+        # Floppy Wizard Hat
         # Brim
-        pygame.draw.ellipse(surface, CLANCY_HAT_PURPLE, (cx - 24, hover_y - 8, 48, 12))
-        pygame.draw.ellipse(surface, CLANCY_GLOW, (cx - 24, hover_y - 8, 48, 12), width=1)
+        pygame.draw.ellipse(surface, c["hat"], (cx - 24, hover_y - 8, 48, 12))
+        pygame.draw.ellipse(surface, c["glow"], (cx - 24, hover_y - 8, 48, 12), width=1)
 
         # Floppy Cone
         hat_cone = [
@@ -344,11 +384,11 @@ class Player:
             (cx - 14, hover_y - 28),
             (cx - 6, hover_y - 14)
         ]
-        pygame.draw.polygon(surface, CLANCY_HAT_PURPLE, hat_cone)
-        pygame.draw.polygon(surface, (190, 80, 255), hat_cone, width=1)
+        pygame.draw.polygon(surface, c["hat"], hat_cone)
+        pygame.draw.polygon(surface, c["hat_outline"], hat_cone, width=1)
 
-        # Magenta Hat Band & Star
-        pygame.draw.ellipse(surface, CLANCY_HAT_BAND, (cx - 14, hover_y - 7, 28, 7))
+        # Hat Band & Star
+        pygame.draw.ellipse(surface, c["band"], (cx - 14, hover_y - 7, 28, 7))
         pygame.draw.circle(surface, COLOR_GOLD, (cx - 8, hover_y - 34), 3)
 
         # Face: Round Cartoon Eyes
@@ -357,7 +397,7 @@ class Player:
         pygame.draw.circle(surface, COLOR_BLACK, (cx - 5, hover_y + 1), 2)
         pygame.draw.circle(surface, COLOR_BLACK, (cx + 5, hover_y + 1), 2)
         # Smile
-        pygame.draw.arc(surface, (90, 20, 130), (cx - 4, hover_y + 4, 8, 5), math.pi, math.pi * 2, 2)
+        pygame.draw.arc(surface, c["mouth"], (cx - 4, hover_y + 4, 8, 5), math.pi, math.pi * 2, 2)
 
 
 # ---------------------------------------------------------------------------
@@ -929,6 +969,11 @@ class GameNode:
     MOVE_REPEAT_HOLD_FRAMES = 8    # ~0.13 s at 60 FPS
     OPPOSITE = {"UP": "DOWN", "DOWN": "UP", "LEFT": "RIGHT", "RIGHT": "LEFT"}
 
+    # Value of the ~screen_param parameter for each phase (Part II)
+    SCREEN_PARAM = {PHASE_WELCOME: "phase1", PHASE_GAME: "phase2", PHASE_FINAL: "phase3"}
+    # How often (in frames) the ~change_player_color parameter is re-read
+    PARAM_CHECK_FRAMES = 30        # ~0.5 s at 60 FPS
+
     def __init__(self):
         rospy.init_node('game_node')
 
@@ -944,10 +989,35 @@ class GameNode:
         self.command_queue = queue.Queue()
         self.move_timers = {"UP": 0, "DOWN": 0, "LEFT": 0, "RIGHT": 0}
 
+        # ---------- Part II: difficulty, scores and player colour ----------
+        # Service callbacks also run in their own threads: this lock makes the
+        # "is the game still in phase1?" check and the phase change atomic.
+        self.state_lock = threading.Lock()
+        self.phase = None              # set to PHASE_WELCOME at the end of __init__
+        self.player = None             # created in reset_game()
+        self._bad_color_value = None   # last invalid colour value (warn only once)
+        self.difficulty = DEFAULT_DIFFICULTY
+        self.difficulty_base = DIFFICULTY_LEVELS[DEFAULT_DIFFICULTY]
+        self.user_scores = {}          # username -> last final score
+        self.player_color_id = DEFAULT_PLAYER_COLOR
+        self.param_check_timer = 0
+
+        # ---------- Part II: parameters (private -> /game_node/<name>) ----------
+        rospy.set_param('~user_name', "")
+        rospy.set_param('~screen_param', self.SCREEN_PARAM[self.PHASE_WELCOME])
+        # change_player_color keeps the value given in the launch file / command line
+        self.read_player_color_param()
+        rospy.set_param('~change_player_color', self.player_color_id)
+
         # ---------- ROS communication ----------
         self.result_pub = rospy.Publisher('/result_information', Int64, queue_size=1, latch=True)
         rospy.Subscriber('/user_information', GameUserMsg, self.user_callback)
         rospy.Subscriber('/keyboard_control', String, self.keyboard_callback)
+
+        # ---------- Part II: services ----------
+        rospy.Service('/user_score', GetUserScore, self.handle_user_score)
+        rospy.Service('/difficulty', SetGameDifficulty, self.handle_difficulty)
+        rospy.loginfo("Services /user_score and /difficulty ready.")
 
         # ---------- Pygame setup ----------
         pygame.init()
@@ -981,8 +1051,10 @@ class GameNode:
         self.player_username = msg.username
         self.player_age = msg.age
         self.user_received = True
+        rospy.set_param('~user_name', msg.name)
         rospy.loginfo("Player information received: %s (username: %s, age: %d)",
                       msg.name, msg.username, msg.age)
+        rospy.loginfo("Parameter %s set to '%s'", rospy.resolve_name('~user_name'), msg.name)
 
     def keyboard_callback(self, msg):
         self.command_queue.put(msg.data)
@@ -995,10 +1067,83 @@ class GameNode:
         return commands
 
     # =======================================================================
+    # PART II - SERVICES
+    # =======================================================================
+    @staticmethod
+    def score_to_percentage(score):
+        """Score as a % of TARGET_SCORE (0-100)."""
+        return int(min(100, round(score * 100.0 / TARGET_SCORE)))
+
+    def handle_user_score(self, req):
+        """/user_score: returns the % score of the given username.
+
+        Uses the last finished game of that user. If the user is playing right
+        now and has not finished yet, it uses the current score.
+        Unknown username -> -1.
+        """
+        username = req.username.strip()
+        if username in self.user_scores:
+            score = self.user_scores[username]
+        elif self.user_received and username == self.player_username:
+            score = self.score
+        else:
+            rospy.logwarn("/user_score: unknown username '%s', returning -1", username)
+            return GetUserScoreResponse(score=-1)
+
+        percentage = self.score_to_percentage(score)
+        rospy.loginfo("/user_score: %s -> %d points = %d %% of %d",
+                      username, score, percentage, TARGET_SCORE)
+        return GetUserScoreResponse(score=percentage)
+
+    def handle_difficulty(self, req):
+        """/difficulty: changes the difficulty, only allowed in phase1 (welcome)."""
+        level = req.change_difficulty.strip().lower()
+        if level not in DIFFICULTY_LEVELS:
+            rospy.logwarn("/difficulty: invalid level '%s' (use easy, medium or hard)",
+                          req.change_difficulty)
+            return SetGameDifficultyResponse(success=False)
+
+        with self.state_lock:
+            if self.phase != self.PHASE_WELCOME:
+                rospy.logwarn("/difficulty: refused, the game is not in phase1 (now %s)",
+                              self.SCREEN_PARAM.get(self.phase, "starting"))
+                return SetGameDifficultyResponse(success=False)
+            self.difficulty = level
+            self.difficulty_base = DIFFICULTY_LEVELS[level]
+
+        rospy.loginfo("/difficulty: difficulty changed to %s (x%.1f)",
+                      level.upper(), self.difficulty_base)
+        return SetGameDifficultyResponse(success=True)
+
+    # =======================================================================
+    # PART II - PARAMETERS
+    # =======================================================================
+    def read_player_color_param(self):
+        """Reads ~change_player_color and applies it if it is a valid colour."""
+        value = rospy.get_param('~change_player_color', self.player_color_id)
+        try:
+            value = int(value)
+        except (TypeError, ValueError):
+            value = -1
+        if value not in PLAYER_COLOR_SCHEMES:
+            if value != self._bad_color_value:
+                rospy.logwarn("change_player_color=%s is not valid (1 red, 2 purple, 3 blue)",
+                              value)
+                self._bad_color_value = value
+            return
+        self._bad_color_value = None
+        if value != self.player_color_id:
+            rospy.loginfo("Player colour changed to %s", PLAYER_COLOR_SCHEMES[value]["name"])
+        self.player_color_id = value
+        if self.player is not None:
+            self.player.colors = PLAYER_COLOR_SCHEMES[value]
+
+    # =======================================================================
     # PHASE MANAGEMENT
     # =======================================================================
     def change_phase(self, new_phase):
         self.phase = new_phase
+        rospy.set_param('~screen_param', self.SCREEN_PARAM[new_phase])
         if new_phase == self.PHASE_WELCOME:
             rospy.loginfo("Welcome phase started.")
         elif new_phase == self.PHASE_GAME:
@@ -1007,7 +1152,8 @@ class GameNode:
             rospy.loginfo("Final phase reached, calculating score.")
 
     def reset_game(self):
-        self.player = Player(SCREEN_WIDTH // 2, SCREEN_HEIGHT - 90)
+        self.player = Player(SCREEN_WIDTH // 2, SCREEN_HEIGHT - 90,
+                             PLAYER_COLOR_SCHEMES[self.player_color_id])
         self.arrows = []
         self.enemies = []
         self.obstacles = []
@@ -1022,7 +1168,8 @@ class GameNode:
         # 9. Difficulty scaling
         self.level = 1
         self.last_transition_cycle = 0
-        self.difficulty_mult = 1.0
+        # Part II: the level scaling starts from the difficulty chosen in phase1
+        self.difficulty_mult = self.difficulty_base
         self.starfield.set_cycle(0)
 
         # Spawning timers
@@ -1044,9 +1191,12 @@ class GameNode:
             rospy.loginfo("QUIT received on the welcome screen. Closing the game.")
             self.running = False
         elif self.user_received and commands:
-            rospy.loginfo("Starting the game for %s.", self.player_name)
-            self.reset_game()
-            self.change_phase(self.PHASE_GAME)
+            # Locked so /difficulty cannot change the level halfway through the switch
+            with self.state_lock:
+                rospy.loginfo("Starting the game for %s (difficulty: %s).",
+                              self.player_name, self.difficulty.upper())
+                self.reset_game()
+                self.change_phase(self.PHASE_GAME)
 
     # -----------------------------------------------------------------------
     # PHASE 2 - GAME
@@ -1085,6 +1235,8 @@ class GameNode:
             self.final_score = self.calculate_final_score()
             if self.final_score > self.high_score:
                 self.high_score = self.final_score
+            # Stored before publishing so result_game_node can ask /user_score right away
+            self.user_scores[self.player_username] = self.final_score
             self.result_pub.publish(Int64(data=self.final_score))
             self.score_published = True
             rospy.loginfo("Final score %d for %s published on /result_information",
@@ -1264,7 +1416,7 @@ class GameNode:
                 if collided_hazard:
                     hx, hy, hcol = collided_hazard
                     self.spawn_splat(hx, hy, hcol, count=25)
-                    self.spawn_splat(self.player.x, self.player.y, CLANCY_PURPLE, count=20)
+                    self.spawn_splat(self.player.x, self.player.y, self.player.colors["skin"], count=20)
                     self.player.lives -= 1
                     self.player.invincible_timer = 90
                     self.sound_mgr.play("hit")
@@ -1347,7 +1499,7 @@ class GameNode:
         pygame.draw.circle(aura_surf, (175, 110, 235, 160), (55, 55), 40, width=2)
         self.screen.blit(aura_surf, (center_x - 55, center_y - 55))
 
-        demo_clancy = Player(center_x, center_y + 2)
+        demo_clancy = Player(center_x, center_y + 2, PLAYER_COLOR_SCHEMES[self.player_color_id])
         demo_clancy.draw(self.screen)
 
         # Phase 1: greet the player by name (data from INFO_USER_NODE)
@@ -1406,9 +1558,15 @@ class GameNode:
         if self.user_received:
             prompt_text = ">> PRESS ENTER IN THE CONTROL TERMINAL <<"
         else:
-            prompt_text = "WAITING FOR PLAYER INFO (info_user_node)..."
+            prompt_text = "TYPE YOUR DATA IN THE info_user_node WINDOW..."
         prompt_surf = self.font_heading.render(prompt_text, True, prompt_col)
         self.screen.blit(prompt_surf, (SCREEN_WIDTH // 2 - prompt_surf.get_width() // 2, 508))
+
+        # Part II: current difficulty (/difficulty service) and colour (parameter)
+        settings_text = (f"DIFFICULTY: {self.difficulty.upper()}  •  "
+                         f"COLOUR: {PLAYER_COLOR_SCHEMES[self.player_color_id]['name']}")
+        settings_surf = self.font_body.render(settings_text, True, COLOR_GOLD)
+        self.screen.blit(settings_surf, (SCREEN_WIDTH // 2 - settings_surf.get_width() // 2, 548))
 
     # -----------------------------------------------------------------------
     # 8. END GAME SCREEN
@@ -1453,7 +1611,7 @@ class GameNode:
     def draw_hud(self):
         hud_bar = pygame.Rect(0, 0, SCREEN_WIDTH, 44)
         pygame.draw.rect(self.screen, (12, 15, 30), hud_bar)
-        pygame.draw.line(self.screen, CLANCY_PURPLE, (0, 44), (SCREEN_WIDTH, 44), 2)
+        pygame.draw.line(self.screen, self.player.colors["skin"], (0, 44), (SCREEN_WIDTH, 44), 2)
 
         # Score
         score_surf = self.font_hud.render(f"SCORE: {self.score}", True, COLOR_CYAN)
@@ -1475,7 +1633,7 @@ class GameNode:
         for i in range(3):
             hx = SCREEN_WIDTH - 105 + (i * 26)
             hy = 20
-            color = CLANCY_PURPLE if i < self.player.lives else (55, 30, 80)
+            color = self.player.colors["skin"] if i < self.player.lives else (55, 30, 80)
             pygame.draw.ellipse(self.screen, color, (hx - 8, hy + 2, 16, 6))
             pygame.draw.polygon(self.screen, color, [(hx - 5, hy + 3), (hx + 5, hy + 3), (hx, hy - 8)])
 
@@ -1491,7 +1649,7 @@ class GameNode:
         if new_level != self.level:
             old_level = self.level
             self.level = new_level
-            self.difficulty_mult = 1.0 + (self.level - 1) * 0.18
+            self.difficulty_mult = self.difficulty_base * (1.0 + (self.level - 1) * 0.18)
 
             # Check if crossing a 20-level simulator milestone (e.g. Level 20, 40, 60...)
             current_cycle = (self.level - 1) // 20
@@ -1529,6 +1687,13 @@ class GameNode:
                 if event.type == pygame.QUIT:
                     rospy.loginfo("Game window closed.")
                     self.running = False
+
+            # Part II: the player colour can be changed at any time with
+            #   rosparam set /game_node/change_player_color <1|2|3>
+            self.param_check_timer += 1
+            if self.param_check_timer >= self.PARAM_CHECK_FRAMES:
+                self.param_check_timer = 0
+                self.read_player_color_param()
 
             commands = self.get_pending_commands()
 
