@@ -73,7 +73,7 @@ pip3 install pygame
 
 ```bash
 # 1. Clone the ROS branch once
-git clone -b ROS https://github.com/tgammoh/RP_Blasco_Issa_Ruiz_25.git ~/RP_Blasco_Issa_Ruiz_25
+git clone -b ROS https://github.com/RP-Blasco-Issa-Ruiz-25/RP_Blasco_Issa_Ruiz_25.git ~/RP_Blasco_Issa_Ruiz_25
 
 # 2. ROS1 workspace (catkin)
 mkdir -p ~/game_ws/src
